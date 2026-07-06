@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interactive Q-Learning</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f4f7f6;
+            color: #333;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+        }
+        h1 { margin-bottom: 5px; }
+        .info { margin-bottom: 15px; font-weight: 500; }
+        .controls {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 15px;
+            width: 100%;
+            max-width: 550px;
+        }
+        .control-group { display: flex; flex-direction: column; }
+        label { font-size: 14px; font-weight: bold; margin-bottom: 5px; }
+        input[type="range"], input[type="number"] { padding: 5px; cursor: pointer; }
+        .buttons {
+            grid-column: span 2;
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+        button {
+            padding: 10px 15px;
+            border: none;
+            border-radius: 5px;
+            background-color: #007bff;
+            color: white;
+            font-weight: bold;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        button:hover { background-color: #0056b3; }
+        button.reset { background-color: #dc3545; }
+        button.reset:hover { background-color: #c82333; }
+        button.pause { background-color: #ffc107; color: black; }
+        button.pause:hover { background-color: #e0a800; }
+        button.fast { background-color: #6f42c1; }
+        button.fast:hover { background-color: #59339d; }
+        
+        canvas {
+            background: white;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.2);
+            border-radius: 4px;
+        }
+        .stats {
+            grid-column: span 2;
+            display: flex;
+            justify-content: space-between;
+            font-size: 16px;
+            font-weight: bold;
+            color: #0056b3;
+            border-top: 1px solid #ddd;
+            padding-top: 10px;
+        }
+        .status-msg {
+            grid-column: span 2;
+            text-align: center;
+            font-weight: bold;
+            color: #28a745;
+            min-height: 20px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Interactive Q-Learning</h1>
+    <div class="info">Goal: Bottom-Right (+1) | Trap: (1,1) yields (-1)</div>
+
+    <div class="controls">
+        <div class="control-group">
+            <label>Learning Rate (&alpha;): <span id="alphaVal">0.1</span></label>
+            <input type="range" id="alpha" min="0.01" max="1" step="0.01" value="0.1">
+        </div>
+        <div class="control-group">
+            <label>Discount Factor (&gamma;): <span id="gammaVal">0.95</span></label>
+            <input type="range" id="gamma" min="0" max="1" step="0.01" value="0.95">
+        </div>
+        <div class="control-group">
+            <label>Anim. Speed: <span id="speedVal">Fast</span></label>
+            <input type="range" id="speed" min="1" max="500" step="1" value="50">
+        </div>
+        <div class="control-group">
+            <label>Max Episodes:</label>
+            <input type="number" id="maxEp" min="10" max="5000" step="10" value="100">
+        </div>
+        
+        <div class="buttons">
+            <button onclick="togglePlay()" id="playBtn">▶ Auto Play</button>
+            <button class="fast" onclick="instantTrain()">⚡ Instant Train</button>
+            <button onclick="stepAgent()">⏭ Step</button>
+            <button class="reset" onclick="resetEnv()">🔄 Reset</button>
+        </div>
+
+        <div class="status-msg" id="statusMsg">Ready to train</div>
+
+        <div class="stats">
+            <span>Episode: <span id="epCount">0</span> / <span id="epTarget">100</span></span>
+            <span>Steps: <span id="stepCount">0</span></span>
+        </div>
+    </div>
+
+    <canvas id="gridCanvas" width="600" height="600"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gridCanvas');
+        const ctx = canvas.getContext('2d');
+        const cellSize = canvas.width / 4;
+        
+        const GRID_SIZE = 4;
+        const START = {r: 0, c: 0};
+        const GOAL = {r: 3, c: 3};
+        const TRAP = {r: 1, c: 1};
+        const dr = [-1, 1, 0, 0]; // 0=Up, 1=Down, 2=Left, 3=Right
+        const dc = [0, 0, -1, 1];
+        
+        let Q = Array(GRID_SIZE).fill().map(() => Array(GRID_SIZE).fill().map(() => Array(4).fill(0)));
+        let agent = {r: START.r, c: START.c};
+        let isPlaying = false;
+        let playTimer = null;
+        let episodeCount = 0;
+        let stepCount = 0;
+        let showBestPathFlag = false;
+
+        // UI Listeners
+        document.getElementById('alpha').addEventListener('input', e => document.getElementById('alphaVal').innerText = e.target.value);
+        document.getElementById('gamma').addEventListener('input', e => document.getElementById('gammaVal').innerText = e.target.value);
+        document.getElementById('speed').addEventListener('input', updateSpeedLabel);
+        document.getElementById('maxEp').addEventListener('input', e => document.getElementById('epTarget').innerText = e.target.value);
+
+        function updateSpeedLabel() {
+            const val = document.getElementById('speed').value;
+            let text = "Medium";
+            if(val < 100) text = "Very Fast";
+            else if(val > 300) text = "Slow";
+            document.getElementById('speedVal').innerText = text;
+            
+            if(isPlaying) {
+                clearInterval(playTimer);
+                playTimer = setInterval(stepAgent, document.getElementById('speed').value);
+            }
+        }
+
+        function resetEnv() {
+            Q = Array(GRID_SIZE).fill().map(() => Array(GRID_SIZE).fill().map(() => Array(4).fill(0)));
+            agent = {r: START.r, c: START.c};
+            episodeCount = 0;
+            stepCount = 0;
+            showBestPathFlag = false;
+            document.getElementById('statusMsg').innerText = "Ready to train";
+            document.getElementById('statusMsg').style.color = "#28a745";
+            if(isPlaying) togglePlay();
+            updateStats();
+            drawGrid();
+        }
+
+        function togglePlay() {
+            const maxEpisodes = parseInt(document.getElementById('maxEp').value);
+            if (episodeCount >= maxEpisodes) resetEnv(); // Restart if already finished
+
+            const btn = document.getElementById('playBtn');
+            isPlaying = !isPlaying;
+            if (isPlaying) {
+                showBestPathFlag = false;
+                document.getElementById('statusMsg').innerText = "Training in progress...";
+                document.getElementById('statusMsg').style.color = "#007bff";
+                btn.innerText = "⏸ Pause";
+                btn.className = "pause";
+                playTimer = setInterval(stepAgent, document.getElementById('speed').value);
+            } else {
+                document.getElementById('statusMsg').innerText = "Paused";
+                document.getElementById('statusMsg').style.color = "#ffc107";
+                btn.innerText = "▶ Auto Play";
+                btn.className = "";
+                clearInterval(playTimer);
+            }
+        }
+
+        function instantTrain() {
+            if(isPlaying) togglePlay();
+            const maxEpisodes = parseInt(document.getElementById('maxEp').value);
+            showBestPathFlag = false;
+            
+            while(episodeCount < maxEpisodes) {
+                stepAgent(true); // pass true to skip drawing every frame
+            }
+            drawGrid();
+        }
+
+        function updateStats() {
+            document.getElementById('epCount').innerText = episodeCount;
+            document.getElementById('stepCount').innerText = stepCount;
+        }
+
+        function stepAgent(skipDraw = false) {
+            const maxEpisodes = parseInt(document.getElementById('maxEp').value);
+            if (episodeCount >= maxEpisodes) {
+                if (isPlaying) togglePlay(); // Stop auto-play
+                showBestPathFlag = true;
+                document.getElementById('statusMsg').innerText = "Training Complete! Best Path Shown.";
+                document.getElementById('statusMsg').style.color = "#28a745";
+                drawGrid();
+                return;
+            }
+
+            const alpha = parseFloat(document.getElementById('alpha').value);
+            const gamma = parseFloat(document.getElementById('gamma').value);
+            const epsilon = 0.1;
+
+            let r = agent.r;
+            let c = agent.c;
+            let a;
+
+            if (Math.random() < epsilon) {
+                a = Math.floor(Math.random() * 4);
+            } else {
+                let maxQ = Math.max(...Q[r][c]);
+                let bestActions = [0,1,2,3].filter(i => Q[r][c][i] === maxQ);
+                a = bestActions[Math.floor(Math.random() * bestActions.length)];
+            }
+
+            let nr = r + dr[a];
+            let nc = c + dc[a];
+
+            if (nr < 0 || nr >= GRID_SIZE || nc < 0 || nc >= GRID_SIZE) {
+                nr = r; nc = c; 
+            }
+
+            let reward = 0;
+            let done = false;
+            if (nr === GOAL.r && nc === GOAL.c) { reward = 1; done = true; }
+            else if (nr === TRAP.r && nc === TRAP.c) { reward = -1; done = true; }
+
+            let maxNextQ = Math.max(...Q[nr][nc]);
+            Q[r][c][a] += alpha * (reward + gamma * maxNextQ - Q[r][c][a]);
+
+            agent.r = nr;
+            agent.c = nc;
+            stepCount++;
+
+            if (done) {
+                agent.r = START.r;
+                agent.c = START.c;
+                episodeCount++;
+            }
+
+            if (!skipDraw) {
+                updateStats();
+                drawGrid();
+            } else if (done && episodeCount === maxEpisodes) {
+                updateStats(); // Update numbers on the final instant frame
+            }
+        }
+
+        function getColor(qValue) {
+            if (qValue === 0) return "#ffffff";
+            if (qValue > 0) {
+                let intensity = Math.min(255, Math.floor(qValue * 255));
+                return `rgb(${255 - intensity}, 255, ${255 - intensity})`;
+            } else {
+                let intensity = Math.min(255, Math.floor(Math.abs(qValue) * 255));
+                return `rgb(255, ${255 - intensity}, ${255 - intensity})`;
+            }
+        }
+
+        function drawTriangle(x, y, type, qValue) {
+            ctx.beginPath();
+            let cx = x + cellSize / 2;
+            let cy = y + cellSize / 2;
+            
+            if (type === 'up') { ctx.moveTo(x, y); ctx.lineTo(x + cellSize, y); ctx.lineTo(cx, cy); }
+            if (type === 'down') { ctx.moveTo(x, y + cellSize); ctx.lineTo(x + cellSize, y + cellSize); ctx.lineTo(cx, cy); }
+            if (type === 'left') { ctx.moveTo(x, y); ctx.lineTo(x, y + cellSize); ctx.lineTo(cx, cy); }
+            if (type === 'right') { ctx.moveTo(x + cellSize, y); ctx.lineTo(x + cellSize, y + cellSize); ctx.lineTo(cx, cy); }
+            
+            ctx.fillStyle = getColor(qValue);
+            ctx.fill();
+            ctx.strokeStyle = "#ccc";
+            ctx.stroke();
+
+            ctx.fillStyle = "black";
+            ctx.font = "12px Arial";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            let tx = cx, ty = cy;
+            if (type === 'up') ty -= cellSize * 0.35;
+            if (type === 'down') ty += cellSize * 0.35;
+            if (type === 'left') tx -= cellSize * 0.35;
+            if (type === 'right') tx += cellSize * 0.35;
+            
+            if(qValue !== 0) ctx.fillText(qValue.toFixed(2), tx, ty);
+        }
+
+        function drawBestPath() {
+            let r = START.r, c = START.c;
+            ctx.beginPath();
+            ctx.moveTo(c * cellSize + cellSize / 2, r * cellSize + cellSize / 2);
+            
+            let steps = 0;
+            // Prevent infinite loops if the policy isn't perfectly learned yet
+            while ((r !== GOAL.r || c !== GOAL.c) && steps < 16) {
+                if (r === TRAP.r && c === TRAP.c) break;
+                
+                let maxQ = Math.max(...Q[r][c]);
+                if (maxQ === 0 && Q[r][c].every(v => v === 0)) break; // Hasn't explored here
+
+                let bestActions = [0,1,2,3].filter(i => Q[r][c][i] === maxQ);
+                let a = bestActions[0]; // Follow the first best action
+                
+                r += dr[a]; c += dc[a];
+                
+                if (r >= 0 && r < GRID_SIZE && c >= 0 && c < GRID_SIZE) {
+                    ctx.lineTo(c * cellSize + cellSize / 2, r * cellSize + cellSize / 2);
+                }
+                steps++;
+            }
+            
+            ctx.strokeStyle = "rgba(40, 167, 69, 0.8)"; // Thick Green Line
+            ctx.lineWidth = 8;
+            ctx.lineJoin = "round";
+            ctx.lineCap = "round";
+            ctx.stroke();
+            ctx.lineWidth = 1; 
+        }
+
+        function drawGrid() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            for (let r = 0; r < GRID_SIZE; r++) {
+                for (let c = 0; c < GRID_SIZE; c++) {
+                    let x = c * cellSize;
+                    let y = r * cellSize;
+
+                    if (r === GOAL.r && c === GOAL.c) {
+                        ctx.fillStyle = "#28a745"; ctx.fillRect(x, y, cellSize, cellSize);
+                        ctx.fillStyle = "white"; ctx.font = "20px Arial"; ctx.fillText("GOAL", x + cellSize/2, y + cellSize/2);
+                        continue;
+                    }
+                    if (r === TRAP.r && c === TRAP.c) {
+                        ctx.fillStyle = "#dc3545"; ctx.fillRect(x, y, cellSize, cellSize);
+                        ctx.fillStyle = "white"; ctx.font = "20px Arial"; ctx.fillText("TRAP", x + cellSize/2, y + cellSize/2);
+                        continue;
+                    }
+
+                    drawTriangle(x, y, 'up', Q[r][c][0]);
+                    drawTriangle(x, y, 'down', Q[r][c][1]);
+                    drawTriangle(x, y, 'left', Q[r][c][2]);
+                    drawTriangle(x, y, 'right', Q[r][c][3]);
+                }
+            }
+
+            // Draw Best Path if training is finished
+            if (showBestPathFlag) {
+                drawBestPath();
+            }
+
+            // Draw Agent (Robot) if it's currently training
+            if (!showBestPathFlag) {
+                ctx.beginPath();
+                let agentX = agent.c * cellSize + cellSize / 2;
+                let agentY = agent.r * cellSize + cellSize / 2;
+                ctx.arc(agentX, agentY, cellSize * 0.25, 0, 2 * Math.PI);
+                ctx.fillStyle = "#007bff";
+                ctx.fill();
+                ctx.strokeStyle = "white";
+                ctx.lineWidth = 3;
+                ctx.stroke();
+                
+                ctx.fillStyle = "white";
+                ctx.font = "18px Arial";
+                ctx.fillText("🤖", agentX, agentY + 2);
+                ctx.lineWidth = 1;
+            }
+        }
+
+        // Initial setup
+        document.getElementById('epTarget').innerText = document.getElementById('maxEp').value;
+        drawGrid();
+    </script>
+</body>
+</html>
